@@ -96,7 +96,7 @@ func (c *Conn) reconnect(opts InboundOptions) bool {
 		c.logger.Info("Reconnecting to %s (attempt %d)\n", c.res.address, attempt)
 
 		var err error
-		netConn, derr := net.Dial(opts.Network, c.res.address)
+		netConn, derr := net.Dial(opts.network(), c.res.address)
 		if derr == nil {
 			applyKeepAlive(netConn, opts.keepAlivePeriod())
 			s := c.startSession(netConn)
@@ -157,6 +157,13 @@ func applyKeepAlive(netConn net.Conn, period time.Duration) {
 }
 
 // --- InboundOptions defaulting helpers ---
+
+func (opts InboundOptions) network() string {
+	if opts.Network == "" {
+		return "tcp"
+	}
+	return opts.Network
+}
 
 func (opts InboundOptions) authTimeout() time.Duration {
 	if opts.AuthTimeout > 0 {

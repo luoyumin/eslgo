@@ -32,6 +32,45 @@ What you get:
 - **Transparent auto-reconnect** — the **same `*Conn` is revived** (swap socket, re-auth) with exponential backoff (`ReconnectMinBackoff`/`ReconnectMaxBackoff`/`ReconnectMaxAttempts`). `OnReconnect` fires after each successful reconnect.
 - **No re-subscription in your code** — on reconnect eslgo automatically re-issues your event subscriptions to FreeSWITCH, and your registered event handlers stay attached to the same `*Conn`. The business layer keeps receiving events as before without subscribing again. *(Events FreeSWITCH emits during the brief downtime aren't replayed — by design, since replaying stale call events is meaningless.)*
 
+### Connection pool & multi-server cluster
+
+A single inbound connection is a serial request/reply channel — replies aren't multiplexed, so concurrent `SendCommand` calls queue behind each other (event delivery is unaffected). For command-heavy workloads, `Pool` keeps several command connections to one FreeSWITCH and dispatches each command to the least-busy one, plus one dedicated connection for events (received once, not once per connection):
+
+```go
+opts := eslgo.PoolOptions{CommandConns: 4, WithEventConn: true}
+opts.Password = "ClueCon"
+opts.AutoReconnect = true
+
+pool, _ := eslgo.NewPool("127.0.0.1:8021", opts)
+defer pool.Close()
+
+pool.OnEvent(func(e *eslgo.Event) { /* events, delivered once */ })
+pool.EnableEvents(ctx)
+
+pool.SendCommand(ctx, command.API{Command: "status"}) // runs on the least-busy connection
+conn, _ := pool.Dedicated()                            // or grab an isolated connection for a long command
+```
+
+`Cluster` manages one resilient `Pool` per FreeSWITCH across many servers, aggregating every server's events into one host-tagged callback, with broadcast and per-host routing:
+
+```go
+cl := eslgo.NewCluster()
+defer cl.Close()
+cl.OnEvent(func(host string, e *eslgo.Event) { /* events from every server, tagged */ })
+cl.Add("10.0.0.1:8021", opts)
+cl.Add("10.0.0.2:8021", opts)
+cl.EnableEvents(ctx)
+
+cl.Broadcast(ctx, command.API{Command: "status"}) // to every server
+cl.On("10.0.0.1:8021").SendCommand(ctx, cmd)       // to one server
+
+// Originate a new call: the cluster load-balances (default round-robin; override
+// with SetBalancer) and returns the chosen host to route the call's later commands.
+host, resp, _ := cl.OriginateCall(ctx, true, aLeg, bLeg, vars)
+```
+
+> **Where does `host` come from?** You never guess it. For calls **you** originate, `OriginateCall` returns it. For **inbound** calls, it arrives with every event via `OnEvent(host, e)`. Store it alongside your own per-call state and route later commands with `On(host)` — no global `uuid -> host` map to maintain (the library keeps no per-call state, and routing by UUID would require exactly such a map).
+
 ### Outbound `linger` & close-delay
 
 FreeSWITCH's `linger` lets a socket stay open after a channel hangs up so you can still receive trailing events (`CHANNEL_HANGUP_COMPLETE`, CDR events, etc.). This fork adds two related pieces on top of upstream:
@@ -82,6 +121,7 @@ import "github.com/luoyumin/eslgo"
   - Send custom data by implementing the `Command` interface — `BuildMessage() string`
 - Bounded `linger` and configurable close-delay for outbound connections *(this fork)*
 - Inbound TCP keepalive, optional heartbeat, and transparent auto-reconnect with subscription replay *(this fork)*
+- Connection `Pool` (concurrent commands to one server) and `Cluster` (many servers, event aggregation, broadcast) *(this fork)*
 - Basic helpers for common tasks
   - DTMF
   - Call origination
@@ -90,7 +130,7 @@ import "github.com/luoyumin/eslgo"
 
 ## Examples
 
-Buildable examples live under the [`example`](example) directory.
+Buildable examples live under the [`example`](example) directory — including [`resilient`](example/resilient) (heartbeat + auto-reconnect), [`pool`](example/pool) (concurrent commands to one server), and [`cluster`](example/cluster) (many servers). They are **illustrative only** — they expect a running FreeSWITCH and are not run or verified by the test suite; see [example/README.md](example/README.md).
 
 ### Outbound ESL Server
 
