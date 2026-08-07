@@ -77,17 +77,20 @@ func (c *Conn) WaitForDTMF(ctx context.Context, uuid string) (byte, error) {
 	done := make(chan byte, 1)
 	listenerID := c.RegisterEventListener(uuid, func(event *Event) {
 		if event.GetName() == "DTMF" {
-			dtmf := event.GetHeader("DTMF-Digit")
-			if len(dtmf) > 0 {
-				done <- dtmf[0]
+			var digit byte
+			if dtmf := event.GetHeader("DTMF-Digit"); len(dtmf) > 0 {
+				digit = dtmf[0]
 			}
-			done <- 0
+			// The listener runs in its own goroutine and may fire more than once.
+			// Send non-blocking: we only need the first digit and must never block
+			// here or send on a closed channel (which previously panicked).
+			select {
+			case done <- digit:
+			default:
+			}
 		}
 	})
-	defer func() {
-		c.RemoveEventListener(uuid, listenerID)
-		close(done)
-	}()
+	defer c.RemoveEventListener(uuid, listenerID)
 
 	select {
 	case digit := <-done:

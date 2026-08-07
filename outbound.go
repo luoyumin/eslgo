@@ -111,12 +111,19 @@ func (c *Conn) delayClose() {
 }
 
 func (c *Conn) dummyLoop() {
+	// Capture the channels under the lock; close() deletes them from the map
+	// while holding the write lock, so reading the map here without it can race
+	// (fatal: concurrent map read and map write).
+	c.responseChanMutex.RLock()
+	disconnect := c.responseChannels[TypeDisconnect]
+	authRequest := c.responseChannels[TypeAuthRequest]
+	c.responseChanMutex.RUnlock()
 	select {
-	case <-c.responseChannels[TypeDisconnect]:
-		c.logger.Info("Disconnect outbound connection", c.conn.RemoteAddr())
+	case <-disconnect:
+		c.logger.Info("Disconnect outbound connection %s\n", c.conn.RemoteAddr())
 		c.delayClose()
-	case <-c.responseChannels[TypeAuthRequest]:
-		c.logger.Debug("Ignoring auth request on outbound connection", c.conn.RemoteAddr())
+	case <-authRequest:
+		c.logger.Debug("Ignoring auth request on outbound connection %s\n", c.conn.RemoteAddr())
 	case <-c.runningContext.Done():
 		return
 	}

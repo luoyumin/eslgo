@@ -75,8 +75,13 @@ func (opts InboundOptions) Dial(address string) (*Conn, error) {
 }
 
 func (c *Conn) disconnectLoop(onDisconnect func()) {
+	// Capture the channel under the lock; close() deletes it while holding the
+	// write lock, so reading the map here without it can race.
+	c.responseChanMutex.RLock()
+	disconnect := c.responseChannels[TypeDisconnect]
+	c.responseChanMutex.RUnlock()
 	select {
-	case <-c.responseChannels[TypeDisconnect]:
+	case <-disconnect:
 		c.Close()
 		if onDisconnect != nil {
 			onDisconnect()
@@ -89,13 +94,16 @@ func (c *Conn) disconnectLoop(onDisconnect func()) {
 
 func (c *Conn) authLoop(auth command.Auth, authTimeout time.Duration) {
 	for {
+		c.responseChanMutex.RLock()
+		authRequest := c.responseChannels[TypeAuthRequest]
+		c.responseChanMutex.RUnlock()
 		select {
-		case <-c.responseChannels[TypeAuthRequest]:
+		case <-authRequest:
 			authCtx, cancel := context.WithTimeout(c.runningContext, authTimeout)
 			err := c.doAuth(authCtx, auth)
 			cancel()
 			if err != nil {
-				c.logger.Warn("Failed to auth %e\n", err)
+				c.logger.Warn("Failed to auth %v\n", err)
 				// Close the connection, we have the wrong password
 				c.ExitAndClose()
 				return
