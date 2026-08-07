@@ -20,15 +20,23 @@ import (
 	"log"
 )
 
-func (c *Conn) EnableEvents(ctx context.Context) error {
+// EnableEvents subscribes to all events. The optional format selects the wire
+// format ("plain" by default, or "json"); events are exposed uniformly via the
+// Event helpers regardless of format.
+func (c *Conn) EnableEvents(ctx context.Context, format ...string) error {
+	eventFormat := "plain"
+	if len(format) > 0 && format[0] != "" {
+		eventFormat = format[0]
+	}
+
 	var err error
 	if c.outbound {
 		_, err = c.SendCommand(ctx, command.MyEvents{
-			Format: "plain",
+			Format: eventFormat,
 		})
 	} else {
 		_, err = c.SendCommand(ctx, command.Event{
-			Format: "plain",
+			Format: eventFormat,
 			Listen: []string{"all"},
 		})
 	}

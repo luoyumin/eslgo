@@ -164,11 +164,11 @@ func (p *Pool) EventConn() *Conn {
 // EnableEvents enables events on the dedicated event connection. The
 // subscription is remembered and automatically replayed if that connection
 // reconnects.
-func (p *Pool) EnableEvents(ctx context.Context) error {
+func (p *Pool) EnableEvents(ctx context.Context, format ...string) error {
 	if p.eventConn == nil {
 		return errors.New("pool has no event connection (set PoolOptions.WithEventConn)")
 	}
-	return p.eventConn.EnableEvents(ctx)
+	return p.eventConn.EnableEvents(ctx, format...)
 }
 
 // OnEvent registers a listener for all events on the dedicated event connection.
