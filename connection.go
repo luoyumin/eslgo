@@ -125,7 +125,7 @@ func (c *Conn) SendCommand(ctx context.Context, cmd command.Command) (*RawRespon
 	if linger, ok := cmd.(command.Linger); ok {
 		if linger.Enabled {
 			if linger.Seconds > 0 {
-				c.closeDelay = linger.Seconds
+				c.closeDelay = time.Duration(linger.Seconds) * time.Second
 			} else {
 				c.closeDelay = -1
 			}

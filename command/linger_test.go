@@ -7,6 +7,7 @@
  *
  * Contributor(s):
  * Andrew Querol <aquerol@percipia.com>
+ * luoyumin <https://github.com/luoyumin>
  */
 package command
 
@@ -21,4 +22,13 @@ func TestNoLinger_BuildMessage(t *testing.T) {
 
 func TestLinger_BuildMessage(t *testing.T) {
 	assert.Equal(t, "linger", Linger{Enabled: true}.BuildMessage())
+}
+
+func TestLingerSeconds_BuildMessage(t *testing.T) {
+	assert.Equal(t, "linger 30", Linger{Enabled: true, Seconds: 30}.BuildMessage())
+}
+
+func TestLingerZeroSeconds_BuildMessage(t *testing.T) {
+	// Enabled with Seconds == 0 means linger indefinitely -> bare "linger".
+	assert.Equal(t, "linger", Linger{Enabled: true, Seconds: 0}.BuildMessage())
 }

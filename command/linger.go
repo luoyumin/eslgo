@@ -13,12 +13,13 @@ package command
 
 import (
 	"fmt"
-	"time"
 )
 
 type Linger struct {
 	Enabled bool
-	Seconds time.Duration
+	// Seconds is the number of seconds FreeSWITCH should linger before closing
+	// the connection. 0 (with Enabled) means linger indefinitely.
+	Seconds int
 }
 
 func (l Linger) BuildMessage() string {
