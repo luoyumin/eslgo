@@ -36,7 +36,10 @@ type RawResponse struct {
 }
 
 func (s *session) readResponse() (*RawResponse, error) {
-	header, err := s.header.ReadMIMEHeader()
+	// Lenient parse: outbound connections receive all channel variables as
+	// headers on the connect reply, which can include names net/textproto rejects
+	// (percipia/eslgo#45).
+	header, err := readESLHeader(s.header)
 	if err != nil {
 		return nil, err
 	}
