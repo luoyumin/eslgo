@@ -34,10 +34,8 @@ func (c *Conn) OriginateCall(ctx context.Context, background bool, aLeg, bLeg Le
 		vars = make(map[string]string)
 	}
 
-	if _, ok := vars["origination_uuid"]; ok {
-		// We cannot set origination uuid globally
-		delete(vars, "origination_uuid")
-	}
+	// We cannot set origination uuid globally
+	delete(vars, "origination_uuid")
 
 	response, err := c.SendCommand(ctx, command.API{
 		Command:    "originate",
@@ -63,10 +61,8 @@ func (c *Conn) EnterpriseOriginateCall(ctx context.Context, background bool, var
 		vars = make(map[string]string)
 	}
 
-	if _, ok := vars["origination_uuid"]; ok {
-		// We cannot set origination uuid globally
-		delete(vars, "origination_uuid")
-	}
+	// We cannot set origination uuid globally
+	delete(vars, "origination_uuid")
 
 	var aLeg strings.Builder
 	for i, leg := range aLegs {
