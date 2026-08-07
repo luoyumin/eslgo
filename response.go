@@ -35,8 +35,8 @@ type RawResponse struct {
 	Body    []byte
 }
 
-func (c *Conn) readResponse() (*RawResponse, error) {
-	header, err := c.header.ReadMIMEHeader()
+func (s *session) readResponse() (*RawResponse, error) {
+	header, err := s.header.ReadMIMEHeader()
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func (c *Conn) readResponse() (*RawResponse, error) {
 			return response, fmt.Errorf("invalid negative Content-Length: %d", length)
 		}
 		response.Body = make([]byte, length)
-		_, err = io.ReadFull(c.reader, response.Body)
+		_, err = io.ReadFull(s.reader, response.Body)
 		if err != nil {
 			return response, err
 		}

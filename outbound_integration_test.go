@@ -24,7 +24,9 @@ import (
 )
 
 // End-to-end outbound test: FreeSWITCH dials extension 9990 which runs
-//   <action application="socket" data="127.0.0.1:9091 async full"/>
+//
+//	<action application="socket" data="127.0.0.1:9091 async full"/>
+//
 // connecting back to our listener. We then send `linger 2` and verify FS
 // accepts it (+OK), proving the outbound path and the linger command wire
 // format against a real FreeSWITCH.
