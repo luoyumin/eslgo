@@ -63,9 +63,13 @@ cl.EnableEvents(ctx)
 
 cl.Broadcast(ctx, command.API{Command: "status"}) // to every server
 cl.On("10.0.0.1:8021").SendCommand(ctx, cmd)       // to one server
+
+// Originate a new call: the cluster load-balances (default round-robin; override
+// with SetBalancer) and returns the chosen host to route the call's later commands.
+host, resp, _ := cl.OriginateCall(ctx, true, aLeg, bLeg, vars)
 ```
 
-> Routing by call UUID is the caller's job (the library can't know which server owns a call): build a `uuid -> host` map from the aggregated `OnEvent` stream and route with `On(host)`.
+> **Where does `host` come from?** You never guess it. For calls **you** originate, `OriginateCall` returns it. For **inbound** calls, it arrives with every event via `OnEvent(host, e)`. Store it alongside your own per-call state and route later commands with `On(host)` — no global `uuid -> host` map to maintain (the library keeps no per-call state, and routing by UUID would require exactly such a map).
 
 ### Outbound `linger` & close-delay
 

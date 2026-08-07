@@ -133,6 +133,28 @@ func (p *Pool) release(pc *poolConn) {
 	p.mu.Unlock()
 }
 
+// OriginateCall originates a call on the least-busy command connection.
+// See Conn.OriginateCall.
+func (p *Pool) OriginateCall(ctx context.Context, background bool, aLeg, bLeg Leg, vars map[string]string) (*RawResponse, error) {
+	pc := p.pick()
+	if pc == nil {
+		return nil, errors.New("pool closed")
+	}
+	defer p.release(pc)
+	return pc.conn.OriginateCall(ctx, background, aLeg, bLeg, vars)
+}
+
+// EnterpriseOriginateCall originates via the enterprise method on the least-busy
+// command connection. See Conn.EnterpriseOriginateCall.
+func (p *Pool) EnterpriseOriginateCall(ctx context.Context, background bool, vars map[string]string, bLeg Leg, aLegs ...Leg) (*RawResponse, error) {
+	pc := p.pick()
+	if pc == nil {
+		return nil, errors.New("pool closed")
+	}
+	defer p.release(pc)
+	return pc.conn.EnterpriseOriginateCall(ctx, background, vars, bLeg, aLegs...)
+}
+
 // EventConn returns the dedicated event connection, or nil if the pool was
 // created without WithEventConn.
 func (p *Pool) EventConn() *Conn {

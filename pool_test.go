@@ -145,6 +145,23 @@ func TestPoolDedicated(t *testing.T) {
 	assert.True(t, res.IsOk())
 }
 
+// OriginateCall runs on a pooled command connection.
+func TestPoolOriginate(t *testing.T) {
+	addr, stop, _ := startFakeFS(t, fsHandler(0))
+	defer stop()
+
+	opts := PoolOptions{CommandConns: 2}
+	opts.Password = "x"
+	pool, err := NewPool(addr, opts)
+	require.NoError(t, err)
+	defer pool.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err = pool.OriginateCall(ctx, true, Leg{CallURL: "user/100"}, Leg{CallURL: "&park()"}, nil)
+	require.NoError(t, err)
+}
+
 // NewPool must fail (and clean up) if a server is unreachable.
 func TestPoolDialFailure(t *testing.T) {
 	opts := PoolOptions{CommandConns: 2}

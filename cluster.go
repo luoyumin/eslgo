@@ -13,10 +13,20 @@ package eslgo
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
+	"sync/atomic"
 
 	"github.com/luoyumin/eslgo/command"
 )
+
+// Balancer selects which server a new call is originated on, given the current
+// server addresses. Provide one via Cluster.SetBalancer to route by your own
+// metrics (capacity, gateway locality, ...). The default is round-robin.
+//
+// The cluster keeps no per-call or per-server load state itself; any such state
+// lives in your Balancer.
+type Balancer func(hosts []string) string
 
 // Cluster manages resilient connections to MANY FreeSWITCH servers: one Pool per
 // server. It aggregates every server's events into a single host-tagged callback,
@@ -34,9 +44,12 @@ type BroadcastResult struct {
 }
 
 type Cluster struct {
-	mu      sync.RWMutex
-	pools   map[string]*Pool
-	onEvent func(host string, event *Event)
+	mu       sync.RWMutex
+	pools    map[string]*Pool
+	onEvent  func(host string, event *Event)
+	balancer Balancer
+
+	rr uint64 // round-robin cursor for the default balancer
 
 	closeOnce sync.Once
 }
@@ -113,6 +126,70 @@ func (cl *Cluster) EnableEvents(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// SetBalancer sets the strategy used by OriginateCall to choose a server.
+// Passing nil restores the default round-robin.
+func (cl *Cluster) SetBalancer(b Balancer) {
+	cl.mu.Lock()
+	cl.balancer = b
+	cl.mu.Unlock()
+}
+
+// chooseHost picks a server for a new call: the custom balancer if set, else
+// round-robin over the (stably ordered) current servers.
+func (cl *Cluster) chooseHost() (string, error) {
+	cl.mu.RLock()
+	b := cl.balancer
+	hosts := make([]string, 0, len(cl.pools))
+	for host := range cl.pools {
+		hosts = append(hosts, host)
+	}
+	cl.mu.RUnlock()
+
+	if len(hosts) == 0 {
+		return "", errors.New("cluster has no servers")
+	}
+	if b != nil {
+		host := b(hosts)
+		if host == "" {
+			return "", errors.New("balancer selected no server")
+		}
+		return host, nil
+	}
+	sort.Strings(hosts) // stable order for deterministic round-robin
+	i := atomic.AddUint64(&cl.rr, 1)
+	return hosts[int((i-1)%uint64(len(hosts)))], nil
+}
+
+// OriginateCall load-balances a new call across the cluster: it picks a server
+// (via the balancer, default round-robin), originates there, and returns the
+// chosen host so you can store it and route subsequent commands with On(host).
+func (cl *Cluster) OriginateCall(ctx context.Context, background bool, aLeg, bLeg Leg, vars map[string]string) (string, *RawResponse, error) {
+	host, err := cl.chooseHost()
+	if err != nil {
+		return "", nil, err
+	}
+	pool := cl.On(host)
+	if pool == nil {
+		return host, nil, errors.New("selected server left the cluster: " + host)
+	}
+	resp, err := pool.OriginateCall(ctx, background, aLeg, bLeg, vars)
+	return host, resp, err
+}
+
+// EnterpriseOriginateCall is the enterprise-method counterpart of OriginateCall.
+func (cl *Cluster) EnterpriseOriginateCall(ctx context.Context, background bool, vars map[string]string, bLeg Leg, aLegs ...Leg) (string, *RawResponse, error) {
+	host, err := cl.chooseHost()
+	if err != nil {
+		return "", nil, err
+	}
+	pool := cl.On(host)
+	if pool == nil {
+		return host, nil, errors.New("selected server left the cluster: " + host)
+	}
+	resp, err := pool.EnterpriseOriginateCall(ctx, background, vars, bLeg, aLegs...)
+	return host, resp, err
 }
 
 // On returns the Pool for the given server, or nil if it is not in the cluster.

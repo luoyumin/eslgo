@@ -90,3 +90,53 @@ func TestClusterAggregateAndBroadcast(t *testing.T) {
 	cl.Remove(addrB)
 	assert.ElementsMatch(t, []string{addrA}, cl.Hosts())
 }
+
+// OriginateCall load-balances new calls across servers (default round-robin) and
+// returns the chosen host.
+func TestClusterOriginateRoundRobin(t *testing.T) {
+	addrA, stopA, _ := startFakeFS(t, fsHandler(0))
+	defer stopA()
+	addrB, stopB, _ := startFakeFS(t, fsHandler(0))
+	defer stopB()
+
+	cl := NewCluster()
+	defer cl.Close()
+	opts := PoolOptions{CommandConns: 1}
+	opts.Password = "x"
+	require.NoError(t, cl.Add(addrA, opts))
+	require.NoError(t, cl.Add(addrB, opts))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	seen := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		host, _, err := cl.OriginateCall(ctx, true, Leg{CallURL: "user/100"}, Leg{CallURL: "&park()"}, nil)
+		require.NoError(t, err)
+		seen[host] = true
+	}
+	assert.Len(t, seen, 2, "round-robin should use both servers across 2 calls")
+}
+
+// A custom balancer decides which server new calls land on.
+func TestClusterCustomBalancer(t *testing.T) {
+	addrA, stopA, _ := startFakeFS(t, fsHandler(0))
+	defer stopA()
+	addrB, stopB, _ := startFakeFS(t, fsHandler(0))
+	defer stopB()
+
+	cl := NewCluster()
+	defer cl.Close()
+	opts := PoolOptions{CommandConns: 1}
+	opts.Password = "x"
+	require.NoError(t, cl.Add(addrA, opts))
+	require.NoError(t, cl.Add(addrB, opts))
+	cl.SetBalancer(func(hosts []string) string { return addrA }) // pin to A
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for i := 0; i < 3; i++ {
+		host, _, err := cl.OriginateCall(ctx, true, Leg{CallURL: "user/100"}, Leg{CallURL: "&park()"}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, addrA, host)
+	}
+}

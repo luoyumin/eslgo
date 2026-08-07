@@ -57,13 +57,18 @@ func main() {
 		log.Printf("[%s] status: %d bytes", host, len(res.Response.Body))
 	}
 
-	// Route a command to a specific server.
-	if pool := cl.On(servers[0]); pool != nil {
-		_, _ = pool.SendCommand(ctx, command.API{
-			Command:    "originate",
-			Arguments:  "user/100 &playback(misc/ivr-to_hear_screaming_monkeys.wav)",
-			Background: true,
-		})
+	// Originate a new call: eslgo load-balances across the cluster (default
+	// round-robin; SetBalancer to use your own strategy) and returns the chosen
+	// host. Store host in your own call state and route this call's subsequent
+	// commands with On(host) — no global uuid->host map needed. Inbound calls get
+	// their host the same way, from the OnEvent(host, e) above.
+	host, _, err := cl.OriginateCall(ctx, true,
+		eslgo.Leg{CallURL: "user/100"},
+		eslgo.Leg{CallURL: "&playback(misc/ivr-to_hear_screaming_monkeys.wav)"},
+		nil,
+	)
+	if err == nil {
+		log.Printf("call originated on %s; route further commands with cl.On(%q)", host, host)
 	}
 
 	select {}
