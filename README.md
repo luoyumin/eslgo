@@ -130,7 +130,7 @@ import "github.com/luoyumin/eslgo"
 
 ## Examples
 
-Buildable examples live under the [`example`](example) directory — including [`resilient`](example/resilient) (heartbeat + auto-reconnect), [`pool`](example/pool) (concurrent commands to one server), and [`cluster`](example/cluster) (many servers).
+Buildable examples live under the [`example`](example) directory — including [`resilient`](example/resilient) (heartbeat + auto-reconnect), [`pool`](example/pool) (concurrent commands to one server), and [`cluster`](example/cluster) (many servers). They are **illustrative only** — they expect a running FreeSWITCH and are not run or verified by the test suite; see [example/README.md](example/README.md).
 
 ### Outbound ESL Server
 

@@ -8,6 +8,9 @@
  * Contributor(s):
  * Andrew Querol <aquerol@percipia.com>
  */
+
+// NOTE: illustrative example only — it expects a running FreeSWITCH and is not
+// run or verified by the test suite. Treat it as a starting point, not tested code.
 package main
 
 import (

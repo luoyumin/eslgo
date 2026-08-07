@@ -8,6 +8,9 @@
  * Contributor(s):
  * luoyumin <https://github.com/luoyumin>
  */
+
+// NOTE: illustrative example only — it expects running FreeSWITCH servers and is
+// not run or verified by the test suite. Treat it as a starting point, not tested code.
 package main
 
 import (
