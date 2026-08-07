@@ -116,12 +116,12 @@ func (cl *Cluster) Add(address string, opts PoolOptions) error {
 
 // EnableEvents enables events on every server that has a dedicated event
 // connection. Subscriptions are replayed automatically on reconnect.
-func (cl *Cluster) EnableEvents(ctx context.Context) error {
+func (cl *Cluster) EnableEvents(ctx context.Context, format ...string) error {
 	for _, pool := range cl.snapshot() {
 		if pool.EventConn() == nil {
 			continue
 		}
-		if err := pool.EnableEvents(ctx); err != nil {
+		if err := pool.EnableEvents(ctx, format...); err != nil {
 			return err
 		}
 	}

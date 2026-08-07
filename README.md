@@ -116,6 +116,7 @@ import "github.com/luoyumin/eslgo"
   - `Unique-Id`
   - `Application-UUID`
   - `Job-UUID`
+- Plain or JSON event formats — `EnableEvents(ctx, "json")`; both are parsed into the same `Event` (use `GetName()` / `GetHeader(...)` regardless of format)
 - `context` support for cancelling requests
 - All command types abstracted out
   - Send custom data by implementing the `Command` interface — `BuildMessage() string`

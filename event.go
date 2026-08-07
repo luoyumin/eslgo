@@ -13,6 +13,7 @@ package eslgo
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/textproto"
@@ -69,11 +70,33 @@ func readXMLEvent(body []byte) (*Event, error) {
 	}, nil
 }
 
-// TODO: Needs processing
+// readJSONEvent parses a FreeSWITCH `text/event-json` payload: a flat JSON
+// object whose keys are event headers and whose optional "_body" key holds the
+// event body. Values are exposed through GetHeader just like a plain event, so
+// callers use events the same way regardless of the subscribed format.
 func readJSONEvent(body []byte) (*Event, error) {
-	return &Event{
+	var raw map[string]interface{}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, err
+	}
+
+	event := &Event{
 		Headers: make(textproto.MIMEHeader),
-	}, nil
+	}
+	for key, value := range raw {
+		str, ok := value.(string)
+		if !ok {
+			// FreeSWITCH encodes header values as strings, but be robust to any
+			// non-string value rather than dropping the whole event.
+			str = fmt.Sprintf("%v", value)
+		}
+		if key == "_body" {
+			event.Body = []byte(str)
+			continue
+		}
+		event.Headers.Set(key, str)
+	}
+	return event, nil
 }
 
 // GetName Helper function that returns the event name header
