@@ -7,6 +7,7 @@
  *
  * Contributor(s):
  * Andrew Querol <aquerol@percipia.com>
+ * luoyumin <https://github.com/luoyumin>
  */
 package eslgo
 
@@ -103,7 +104,7 @@ func (c *Conn) SetCloseDelay(s time.Duration) {
 // delayClose - The connection is closed after the delay time is set
 func (c *Conn) delayClose() {
 	if c.closeDelay >= 0 {
-		time.AfterFunc(c.closeDelay*time.Second, func() {
+		time.AfterFunc(c.closeDelay, func() {
 			c.Close()
 		})
 	}
