@@ -81,7 +81,7 @@ func Dial(address, password string, onDisconnect func()) (*Conn, error) {
 
 // Dial - Connects to FreeSWITCH ESL on the address with the provided options. Returns the connection and any errors encountered
 func (opts InboundOptions) Dial(address string) (*Conn, error) {
-	netConn, err := net.Dial(opts.Network, address)
+	netConn, err := net.Dial(opts.network(), address)
 	if err != nil {
 		return nil, err
 	}
