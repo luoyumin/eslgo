@@ -37,7 +37,10 @@ func main() {
 		fmt.Printf("%#v\n", event)
 	})
 
-	// Ensure all events are enabled
+	// Ensure all events are enabled. Pass "json" to receive them in JSON format
+	// instead of plain — either way they are parsed into the same *eslgo.Event,
+	// so the listener above is unchanged:
+	//   _ = conn.EnableEvents(ctx, "json")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = conn.EnableEvents(ctx)
 	cancel()
