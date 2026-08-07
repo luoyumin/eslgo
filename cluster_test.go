@@ -117,6 +117,48 @@ func TestClusterOriginateRoundRobin(t *testing.T) {
 	assert.Len(t, seen, 2, "round-robin should use both servers across 2 calls")
 }
 
+// EnterpriseOriginateCall load-balances and returns the chosen host.
+func TestClusterEnterpriseOriginate(t *testing.T) {
+	addr, stop, _ := startFakeFS(t, fsHandler(0))
+	defer stop()
+
+	cl := NewCluster()
+	defer cl.Close()
+	opts := PoolOptions{CommandConns: 1}
+	opts.Password = "x"
+	require.NoError(t, cl.Add(addr, opts))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	host, _, err := cl.EnterpriseOriginateCall(ctx, true, nil, Leg{CallURL: "&park()"}, Leg{CallURL: "user/100"})
+	require.NoError(t, err)
+	assert.Equal(t, addr, host)
+}
+
+// Originating on an empty cluster, or with a balancer that selects nothing, errors.
+func TestClusterOriginateErrors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	empty := NewCluster()
+	defer empty.Close()
+	_, _, err := empty.OriginateCall(ctx, true, Leg{}, Leg{}, nil)
+	assert.Error(t, err)
+	assert.Nil(t, empty.On("nope"))
+	assert.Empty(t, empty.Hosts())
+
+	addr, stop, _ := startFakeFS(t, fsHandler(0))
+	defer stop()
+	cl := NewCluster()
+	defer cl.Close()
+	opts := PoolOptions{CommandConns: 1}
+	opts.Password = "x"
+	require.NoError(t, cl.Add(addr, opts))
+	cl.SetBalancer(func([]string) string { return "" }) // selects no server
+	_, _, err = cl.OriginateCall(ctx, true, Leg{CallURL: "&park()"}, Leg{CallURL: "user/100"}, nil)
+	assert.Error(t, err)
+}
+
 // A custom balancer decides which server new calls land on.
 func TestClusterCustomBalancer(t *testing.T) {
 	addrA, stopA, _ := startFakeFS(t, fsHandler(0))

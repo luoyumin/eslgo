@@ -162,6 +162,42 @@ func TestPoolOriginate(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// EnterpriseOriginateCall runs on a pooled command connection.
+func TestPoolEnterpriseOriginate(t *testing.T) {
+	addr, stop, _ := startFakeFS(t, fsHandler(0))
+	defer stop()
+
+	opts := PoolOptions{CommandConns: 1}
+	opts.Password = "x"
+	pool, err := NewPool(addr, opts)
+	require.NoError(t, err)
+	defer pool.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err = pool.EnterpriseOriginateCall(ctx, true, nil, Leg{CallURL: "&park()"}, Leg{CallURL: "user/100"})
+	require.NoError(t, err)
+}
+
+// A pool created without WithEventConn reports errors for the event APIs.
+func TestPoolNoEventConn(t *testing.T) {
+	addr, stop, _ := startFakeFS(t, fsHandler(0))
+	defer stop()
+
+	opts := PoolOptions{CommandConns: 1}
+	opts.Password = "x"
+	pool, err := NewPool(addr, opts)
+	require.NoError(t, err)
+	defer pool.Close()
+
+	assert.Nil(t, pool.EventConn())
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	assert.Error(t, pool.EnableEvents(ctx))
+	_, err = pool.OnEvent(func(*Event) {})
+	assert.Error(t, err)
+}
+
 // NewPool must fail (and clean up) if a server is unreachable.
 func TestPoolDialFailure(t *testing.T) {
 	opts := PoolOptions{CommandConns: 2}
