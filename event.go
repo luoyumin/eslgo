@@ -14,6 +14,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/textproto"
@@ -63,11 +64,52 @@ func readPlainEvent(body []byte) (*Event, error) {
 	return event, nil
 }
 
-// TODO: Needs processing
+// readXMLEvent parses a FreeSWITCH `text/event-xml` payload. FreeSWITCH wraps an
+// event as <event><headers><Header-Name>value</Header-Name>...</headers>
+// <body>...</body></event>. We walk the document tolerantly: any leaf element
+// carrying text under <headers> becomes a header, <body> becomes the body, and
+// container elements are ignored. Values are exposed through GetHeader like a
+// plain event, so callers use events the same way regardless of format.
 func readXMLEvent(body []byte) (*Event, error) {
-	return &Event{
+	event := &Event{
 		Headers: make(textproto.MIMEHeader),
-	}, nil
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(body))
+	var stack []string
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return event, err
+		}
+		switch t := token.(type) {
+		case xml.StartElement:
+			stack = append(stack, t.Name.Local)
+		case xml.EndElement:
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		case xml.CharData:
+			if len(stack) == 0 {
+				continue
+			}
+			text := strings.TrimSpace(string(t))
+			if text == "" {
+				continue
+			}
+			switch name := stack[len(stack)-1]; name {
+			case "event", "headers":
+				// container elements, no direct value
+			case "body":
+				event.Body = append(event.Body, text...)
+			default:
+				event.Headers.Set(name, text)
+			}
+		}
+	}
+	return event, nil
 }
 
 // readJSONEvent parses a FreeSWITCH `text/event-json` payload: a flat JSON
