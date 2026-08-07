@@ -63,6 +63,11 @@ type Conn struct {
 	// replay state. It is non-nil for inbound connections and nil for outbound.
 	res *resilience
 
+	// onDisconnect, if set, is invoked exactly once when the connection is
+	// permanently closed (by us, by FreeSWITCH, or after reconnect gives up).
+	// Transient drops that are auto-recovered do not call it.
+	onDisconnect func()
+
 	closeOnce sync.Once
 }
 
@@ -239,11 +244,15 @@ func (c *Conn) Close() {
 }
 
 // shutdown permanently tears down the Conn: it cancels the base context (which
-// stops the supervisor and every session) and closes the current session.
+// stops the supervisor and every session), closes the current session, and
+// fires the disconnect callback exactly once.
 func (c *Conn) shutdown() {
 	c.baseCancel()
 	if s := c.currentSession(); s != nil {
 		s.close()
+	}
+	if c.onDisconnect != nil {
+		go c.onDisconnect()
 	}
 }
 

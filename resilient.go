@@ -29,14 +29,15 @@ type resilience struct {
 	subscriptions []command.Command
 }
 
-func newResilience(opts InboundOptions, address string) *resilience {
-	_ = opts
+func newResilience(address string) *resilience {
 	return &resilience{address: address}
 }
 
 // recordSubscription remembers subscription-type commands so they can be
 // replayed verbatim after a reconnect. This is what keeps FreeSWITCH events
-// flowing without the caller having to re-subscribe by hand.
+// flowing without the caller having to re-subscribe by hand. Commands that
+// produce the same ESL message are only kept once, so repeatedly re-subscribing
+// does not grow the replay list without bound.
 func (r *resilience) recordSubscription(cmd command.Command) {
 	switch cmd.(type) {
 	case command.Event, *command.Event,
@@ -44,8 +45,14 @@ func (r *resilience) recordSubscription(cmd command.Command) {
 		command.Filter, *command.Filter,
 		command.DivertEvents, *command.DivertEvents:
 		r.subMu.Lock()
+		defer r.subMu.Unlock()
+		msg := cmd.BuildMessage()
+		for _, existing := range r.subscriptions {
+			if existing.BuildMessage() == msg {
+				return
+			}
+		}
 		r.subscriptions = append(r.subscriptions, cmd)
-		r.subMu.Unlock()
 	}
 }
 

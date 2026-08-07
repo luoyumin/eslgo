@@ -26,7 +26,7 @@ type InboundOptions struct {
 	Options                    // Generic common options to both Inbound and Outbound Conn
 	Network      string        // The network type to use, should always be tcp, tcp4, tcp6.
 	Password     string        // The password used to authenticate with FreeSWITCH. Usually ClueCon
-	OnDisconnect func()        // An optional function to be called when the inbound connection gets disconnected
+	OnDisconnect func()        // Called once when the connection is permanently closed (by us, by FreeSWITCH, or after reconnect gives up). Auto-recovered transient drops do not call it; use OnReconnect for those.
 	AuthTimeout  time.Duration // How long to wait for authentication to complete
 
 	// --- Connection health & resilience (all optional, backward compatible) ---
@@ -88,15 +88,14 @@ func (opts InboundOptions) Dial(address string) (*Conn, error) {
 	applyKeepAlive(netConn, opts.keepAlivePeriod())
 
 	c := newConnection(netConn, false, opts.Options)
-	c.res = newResilience(opts, address)
+	c.res = newResilience(address)
+	c.onDisconnect = opts.OnDisconnect
 
 	// First auth
 	if err := c.authenticate(c.currentSession(), opts); err != nil {
-		// Try to gracefully disconnect, we have the wrong password.
+		// Try to gracefully disconnect, we have the wrong password. ExitAndClose
+		// fires onDisconnect for us.
 		c.ExitAndClose()
-		if opts.OnDisconnect != nil {
-			go opts.OnDisconnect()
-		}
 		return nil, err
 	}
 	c.logger.Info("Successfully authenticated %s\n", netConn.RemoteAddr())
@@ -164,10 +163,8 @@ func (c *Conn) superviseInbound(opts InboundOptions) {
 			return
 		case sessionDown:
 			s.close()
-			if opts.OnDisconnect != nil {
-				go opts.OnDisconnect()
-			}
 			if !opts.AutoReconnect || c.baseCtx.Err() != nil {
+				// Permanent close fires onDisconnect via shutdown().
 				c.Close()
 				return
 			}
@@ -177,10 +174,11 @@ func (c *Conn) superviseInbound(opts InboundOptions) {
 				return
 			}
 			// Reconnected: replay subscriptions so events keep flowing, then
-			// let the caller do any extra setup.
+			// let the caller do any extra setup (off the supervisor goroutine so
+			// a slow callback cannot stall session watching).
 			c.replaySubscriptions()
 			if opts.OnReconnect != nil {
-				opts.OnReconnect()
+				go opts.OnReconnect()
 			}
 		}
 	}
@@ -196,12 +194,14 @@ func (c *Conn) watchSession(s *session, opts InboundOptions) sessionReason {
 		heartbeatC = ticker.C
 	}
 
-	for {
-		s.responseChanMutex.RLock()
-		disconnect := s.responseChannels[TypeDisconnect]
-		authReq := s.responseChannels[TypeAuthRequest]
-		s.responseChanMutex.RUnlock()
+	// The session's channels are stable for its lifetime (they are only replaced
+	// wholesale on a new session), so capture them once.
+	s.responseChanMutex.RLock()
+	disconnect := s.responseChannels[TypeDisconnect]
+	authReq := s.responseChannels[TypeAuthRequest]
+	s.responseChanMutex.RUnlock()
 
+	for {
 		select {
 		case <-c.baseCtx.Done():
 			return sessionPermanent

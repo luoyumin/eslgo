@@ -77,6 +77,40 @@ func fsAuthOK(c net.Conn, r *bufio.Reader) bool {
 	return err == nil
 }
 
+// OnDisconnect must fire when the caller closes the connection themselves
+// (the documented "closed by us" case).
+func TestOnDisconnectFiresOnUserClose(t *testing.T) {
+	disconnected := make(chan struct{}, 1)
+	addr, stop, _ := startFakeFS(t, func(idx int, c net.Conn, r *bufio.Reader) {
+		if !fsAuthOK(c, r) {
+			return
+		}
+		for fsReadCommand(r) != "" {
+		}
+	})
+	defer stop()
+
+	opts := DefaultInboundOptions
+	opts.Password = "x"
+	opts.OnDisconnect = func() {
+		select {
+		case disconnected <- struct{}{}:
+		default:
+		}
+	}
+
+	conn, err := opts.Dial(addr)
+	require.NoError(t, err)
+
+	conn.Close()
+
+	select {
+	case <-disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnDisconnect was not called on user Close()")
+	}
+}
+
 // #1: a heartbeat that never gets a reply must drop the connection and trigger a
 // reconnect (on the same *Conn).
 func TestHeartbeatFailureTriggersReconnect(t *testing.T) {
@@ -174,9 +208,10 @@ func TestReconnectGivesUpAfterMaxAttempts(t *testing.T) {
 		t.Fatal("connection did not give up and close after max attempts")
 	}
 
+	// OnDisconnect fires (asynchronously) on the permanent close.
 	select {
 	case <-disconnected:
-	default:
+	case <-time.After(2 * time.Second):
 		t.Fatal("OnDisconnect was not called")
 	}
 	// 1 initial + 2 failed reconnect attempts.

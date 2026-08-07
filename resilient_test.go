@@ -52,3 +52,14 @@ func TestRecordSubscription(t *testing.T) {
 	r.recordSubscription(command.Filter{EventHeader: "Event-Name", FilterValue: "CHANNEL_ANSWER"}) // subscription
 	assert.Len(t, r.subscriptions, 3)
 }
+
+// Re-recording a subscription that produces the same ESL message must not grow
+// the replay list.
+func TestRecordSubscriptionDedup(t *testing.T) {
+	r := &resilience{}
+	sub := command.Event{Format: "plain", Listen: []string{"all"}}
+	r.recordSubscription(sub)
+	r.recordSubscription(sub)
+	r.recordSubscription(command.Event{Format: "plain", Listen: []string{"all"}})
+	assert.Len(t, r.subscriptions, 1)
+}
