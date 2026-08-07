@@ -7,6 +7,7 @@
  *
  * Contributor(s):
  * Andrew Querol <aquerol@percipia.com>
+ * luoyumin <https://github.com/luoyumin>
  */
 package eslgo
 
@@ -15,7 +16,7 @@ import (
 	"context"
 	"errors"
 	"github.com/google/uuid"
-	"github.com/percipia/eslgo/command"
+	"github.com/luoyumin/eslgo/command"
 	"net"
 	"net/textproto"
 	"sync"

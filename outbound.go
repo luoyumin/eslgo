@@ -7,13 +7,14 @@
  *
  * Contributor(s):
  * Andrew Querol <aquerol@percipia.com>
+ * luoyumin <https://github.com/luoyumin>
  */
 package eslgo
 
 import (
 	"context"
 	"errors"
-	"github.com/percipia/eslgo/command"
+	"github.com/luoyumin/eslgo/command"
 	"net"
 	"time"
 )
