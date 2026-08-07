@@ -7,12 +7,15 @@
  *
  * Contributor(s):
  * Andrew Querol <aquerol@percipia.com>
+ * luoyumin <https://github.com/luoyumin>
  */
 package command
 
 import (
-	"github.com/stretchr/testify/assert"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
 )
 
 func TestNoLinger_BuildMessage(t *testing.T) {
@@ -21,4 +24,14 @@ func TestNoLinger_BuildMessage(t *testing.T) {
 
 func TestLinger_BuildMessage(t *testing.T) {
 	assert.Equal(t, "linger", Linger{Enabled: true}.BuildMessage())
+}
+
+func TestLingerSeconds_BuildMessage(t *testing.T) {
+	// Seconds is a time.Duration; it must be emitted as whole seconds, not nanoseconds.
+	assert.Equal(t, "linger 30", Linger{Enabled: true, Seconds: 30 * time.Second}.BuildMessage())
+}
+
+func TestLingerZeroSeconds_BuildMessage(t *testing.T) {
+	// Enabled with a zero duration means linger indefinitely -> bare "linger".
+	assert.Equal(t, "linger", Linger{Enabled: true, Seconds: 0}.BuildMessage())
 }

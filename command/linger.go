@@ -7,6 +7,7 @@
  *
  * Contributor(s):
  * Andrew Querol <aquerol@percipia.com>
+ * luoyumin <https://github.com/luoyumin>
  */
 package command
 
@@ -23,7 +24,7 @@ type Linger struct {
 func (l Linger) BuildMessage() string {
 	if l.Enabled {
 		if l.Seconds > 0 {
-			return fmt.Sprintf("linger %d", l.Seconds)
+			return fmt.Sprintf("linger %d", int(l.Seconds.Seconds()))
 		}
 		return "linger"
 	}
