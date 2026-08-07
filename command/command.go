@@ -45,6 +45,11 @@ func FormatHeaderString(headers textproto.MIMEHeader) string {
 			ws.WriteString("\r\n")
 		}
 	}
-	// Remove the extra \r\n
-	return ws.String()[:ws.Len()-2]
+	// Remove the trailing \r\n. Guard against empty headers so we do not slice
+	// out of range (ws.Len() == 0 would give [:-2] and panic).
+	out := ws.String()
+	if len(out) >= 2 {
+		return out[:len(out)-2]
+	}
+	return out
 }
