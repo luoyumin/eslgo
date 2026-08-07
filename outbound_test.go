@@ -39,14 +39,14 @@ func TestSetCloseDelay_DelaysClose(t *testing.T) {
 
 	// It must NOT be closed well before the delay elapses.
 	select {
-	case <-conn.runningContext.Done():
+	case <-conn.baseCtx.Done():
 		t.Fatalf("connection closed too early after %s (delay was %s)", time.Since(start), delay)
 	case <-time.After(delay / 2):
 	}
 
 	// It MUST be closed a bit after the delay elapses.
 	select {
-	case <-conn.runningContext.Done():
+	case <-conn.baseCtx.Done():
 		elapsed := time.Since(start)
 		assert.GreaterOrEqual(t, elapsed, delay/2, "closed earlier than expected")
 		t.Logf("connection closed after %s (delay was %s)", elapsed, delay)
@@ -66,7 +66,7 @@ func TestSetCloseDelay_ZeroClosesPromptly(t *testing.T) {
 	go func() { _, _ = server.Write([]byte(testDisconnectNotice)) }()
 
 	select {
-	case <-conn.runningContext.Done():
+	case <-conn.baseCtx.Done():
 	case <-time.After(2 * time.Second):
 		t.Fatal("connection did not close promptly with zero delay")
 	}
