@@ -6,9 +6,33 @@
 
 **eslgo** is a [FreeSWITCH™](https://freeswitch.com/) ESL (Event Socket Library) client/server library for GoLang, written from the ground up in idiomatic Go. It supports both inbound and outbound ESL connections and is designed to handle production traffic at thousands of calls per second.
 
-> **This is a fork of [percipia/eslgo](https://github.com/percipia/eslgo)** with added control over how long outbound connections linger before closing (see [What's different in this fork](#whats-different-in-this-fork)). All credit for the original library goes to Percipia and Andrew Querol — see [Credits](#credits).
+> **This is a fork of [percipia/eslgo](https://github.com/percipia/eslgo)** adding bounded outbound `linger`/close-delay and — for inbound clients — TCP keepalive, an optional heartbeat, and transparent auto-reconnect (see [What's different in this fork](#whats-different-in-this-fork)). All credit for the original library goes to Percipia and Andrew Querol — see [Credits](#credits).
 
 ## What's different in this fork
+
+### Inbound heartbeat & auto-reconnect
+
+Long-lived inbound clients need to survive network blips, FreeSWITCH restarts and NAT drops. Enable it via `InboundOptions`:
+
+```go
+opts := eslgo.DefaultInboundOptions
+opts.Password = "ClueCon"
+opts.Heartbeat = 20 * time.Second // active `api status` probe; 0 = off
+opts.AutoReconnect = true         // re-dial + re-auth after any drop
+opts.OnReconnect = func() { /* optional extra per-connection setup */ }
+
+conn, err := opts.Dial("127.0.0.1:8021")
+// The conn you hold stays valid across reconnects — keep using it.
+```
+
+What you get:
+
+- **TCP keepalive** — on by default (30s; `TCPKeepAlive` to tune, negative to disable). Detects half-open connections (peer crash / NAT reclaim with no FIN/RST) so a dead socket surfaces as an error instead of hanging forever.
+- **Heartbeat** *(optional, configurable)* — when `Heartbeat > 0`, a lightweight `api status` is sent every interval and must reply within `HeartbeatTimeout`; a miss drops the connection (and reconnects if enabled). Catches application-level hangs that TCP keepalive can't see.
+- **Transparent auto-reconnect** — the **same `*Conn` is revived** (swap socket, re-auth) with exponential backoff (`ReconnectMinBackoff`/`ReconnectMaxBackoff`/`ReconnectMaxAttempts`). `OnReconnect` fires after each successful reconnect.
+- **No re-subscription in your code** — on reconnect eslgo automatically re-issues your event subscriptions to FreeSWITCH, and your registered event handlers stay attached to the same `*Conn`. The business layer keeps receiving events as before without subscribing again. *(Events FreeSWITCH emits during the brief downtime aren't replayed — by design, since replaying stale call events is meaningless.)*
+
+### Outbound `linger` & close-delay
 
 FreeSWITCH's `linger` lets a socket stay open after a channel hangs up so you can still receive trailing events (`CHANNEL_HANGUP_COMPLETE`, CDR events, etc.). This fork adds two related pieces on top of upstream:
 
@@ -57,6 +81,7 @@ import "github.com/luoyumin/eslgo"
 - All command types abstracted out
   - Send custom data by implementing the `Command` interface — `BuildMessage() string`
 - Bounded `linger` and configurable close-delay for outbound connections *(this fork)*
+- Inbound TCP keepalive, optional heartbeat, and transparent auto-reconnect with subscription replay *(this fork)*
 - Basic helpers for common tasks
   - DTMF
   - Call origination

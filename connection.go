@@ -15,30 +15,60 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"github.com/google/uuid"
-	"github.com/luoyumin/eslgo/command"
 	"net"
 	"net/textproto"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/luoyumin/eslgo/command"
 )
 
-type Conn struct {
+// session holds all state tied to a single underlying TCP connection to
+// FreeSWITCH. A Conn owns exactly one live session at a time; on reconnect the
+// session is replaced wholesale while the Conn — and the event listeners
+// registered on it — live on. This is what lets inbound reconnects be
+// transparent to callers holding the *Conn.
+type session struct {
 	conn              net.Conn
 	reader            *bufio.Reader
 	header            *textproto.Reader
 	writeLock         sync.Mutex
-	runningContext    context.Context
-	stopFunc          func()
 	responseChannels  map[string]chan *RawResponse
 	responseChanMutex sync.RWMutex
+	ctx               context.Context
+	stop              context.CancelFunc
+	closeOnce         sync.Once
+}
+
+type Conn struct {
+	// sess is the current transport session. It is replaced on reconnect.
+	sessionMu sync.RWMutex
+	sess      *session
+
 	eventListenerLock sync.RWMutex
 	eventListeners    map[string]map[string]EventListener
-	outbound          bool
-	logger            Logger
-	exitTimeout       time.Duration
-	closeOnce         sync.Once
-	closeDelay        time.Duration
+
+	outbound    bool
+	logger      Logger
+	exitTimeout time.Duration
+	closeDelay  time.Duration
+
+	// baseCtx bounds the whole logical connection (every session is a child of
+	// it). Cancelling baseCancel is the permanent-shutdown signal.
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+
+	// res carries inbound heartbeat/reconnect configuration and subscription
+	// replay state. It is non-nil for inbound connections and nil for outbound.
+	res *resilience
+
+	// onDisconnect, if set, is invoked exactly once when the connection is
+	// permanently closed (by us, by FreeSWITCH, or after reconnect gives up).
+	// Transient drops that are auto-recovered do not call it.
+	onDisconnect func()
+
+	closeOnce sync.Once
 }
 
 // Options - Generic options for an ESL connection, either inbound or outbound
@@ -57,40 +87,68 @@ var DefaultOptions = Options{
 
 const EndOfMessage = "\r\n\r\n"
 
-func newConnection(c net.Conn, outbound bool, opts Options) *Conn {
-	reader := bufio.NewReader(c)
-	header := textproto.NewReader(reader)
+func newResponseChannels() map[string]chan *RawResponse {
+	return map[string]chan *RawResponse{
+		TypeReply:       make(chan *RawResponse),
+		TypeAPIResponse: make(chan *RawResponse),
+		TypeEventPlain:  make(chan *RawResponse),
+		TypeEventXML:    make(chan *RawResponse),
+		TypeEventJSON:   make(chan *RawResponse),
+		TypeAuthRequest: make(chan *RawResponse, 1), // Buffered to ensure we do not lose the initial auth request before we are setup to respond
+		TypeDisconnect:  make(chan *RawResponse),
+	}
+}
 
+func newConnection(c net.Conn, outbound bool, opts Options) *Conn {
 	// If logger is nil, do not actually output anything
 	if opts.Logger == nil {
 		opts.Logger = NilLogger{}
 	}
+	if opts.Context == nil {
+		opts.Context = context.Background()
+	}
 
-	runningContext, stop := context.WithCancel(opts.Context)
-
-	instance := &Conn{
-		conn:   c,
-		reader: reader,
-		header: header,
-		responseChannels: map[string]chan *RawResponse{
-			TypeReply:       make(chan *RawResponse),
-			TypeAPIResponse: make(chan *RawResponse),
-			TypeEventPlain:  make(chan *RawResponse),
-			TypeEventXML:    make(chan *RawResponse),
-			TypeEventJSON:   make(chan *RawResponse),
-			TypeAuthRequest: make(chan *RawResponse, 1), // Buffered to ensure we do not lose the initial auth request before we are setup to respond
-			TypeDisconnect:  make(chan *RawResponse),
-		},
-		runningContext: runningContext,
-		stopFunc:       stop,
+	baseCtx, baseCancel := context.WithCancel(opts.Context)
+	conn := &Conn{
 		eventListeners: make(map[string]map[string]EventListener),
 		outbound:       outbound,
 		logger:         opts.Logger,
 		exitTimeout:    opts.ExitTimeout,
+		baseCtx:        baseCtx,
+		baseCancel:     baseCancel,
 	}
-	go instance.receiveLoop()
-	go instance.eventLoop()
-	return instance
+	conn.startSession(c)
+	return conn
+}
+
+// startSession installs a fresh transport session and starts its receive and
+// event loops. It becomes the connection's current session.
+func (c *Conn) startSession(netConn net.Conn) *session {
+	sctx, stop := context.WithCancel(c.baseCtx)
+	reader := bufio.NewReader(netConn)
+	s := &session{
+		conn:             netConn,
+		reader:           reader,
+		header:           textproto.NewReader(reader),
+		responseChannels: newResponseChannels(),
+		ctx:              sctx,
+		stop:             stop,
+	}
+
+	c.sessionMu.Lock()
+	c.sess = s
+	c.sessionMu.Unlock()
+
+	go c.receiveLoop(s)
+	go c.eventLoop(s)
+	return s
+}
+
+// currentSession returns the live session, or nil if the connection is shut down.
+func (c *Conn) currentSession() *session {
+	c.sessionMu.RLock()
+	defer c.sessionMu.RUnlock()
+	return c.sess
 }
 
 // RegisterEventListener - Registers a new event listener for the specified channel UUID(or EventListenAll). Returns the registered listener ID used to remove it.
@@ -119,30 +177,44 @@ func (c *Conn) RemoveEventListener(channelUUID string, id string) {
 
 // SendCommand - Sends the specified ESL command to FreeSWITCH with the provided context. Returns the response data and any errors encountered.
 func (c *Conn) SendCommand(ctx context.Context, cmd command.Command) (*RawResponse, error) {
-	c.writeLock.Lock()
-	defer c.writeLock.Unlock()
+	s := c.currentSession()
+	if s == nil {
+		return nil, errors.New("connection closed")
+	}
+	resp, err := s.sendCommand(ctx, cmd)
+	// Remember subscription-type commands so we can replay them after a reconnect
+	// (so events keep flowing without the caller having to re-subscribe).
+	if err == nil && c.res != nil {
+		c.res.recordSubscription(cmd)
+	}
+	return resp, err
+}
+
+func (s *session) sendCommand(ctx context.Context, cmd command.Command) (*RawResponse, error) {
+	s.writeLock.Lock()
+	defer s.writeLock.Unlock()
 
 	if deadline, ok := ctx.Deadline(); ok {
-		_ = c.conn.SetWriteDeadline(deadline)
+		_ = s.conn.SetWriteDeadline(deadline)
 	} else {
-		_ = c.conn.SetWriteDeadline(time.Time{})
+		_ = s.conn.SetWriteDeadline(time.Time{})
 	}
-	_, err := c.conn.Write([]byte(cmd.BuildMessage() + EndOfMessage))
+	_, err := s.conn.Write([]byte(cmd.BuildMessage() + EndOfMessage))
 	if err != nil {
 		return nil, err
 	}
 
 	// Get response
-	c.responseChanMutex.RLock()
-	defer c.responseChanMutex.RUnlock()
+	s.responseChanMutex.RLock()
+	defer s.responseChanMutex.RUnlock()
 	select {
-	case response := <-c.responseChannels[TypeReply]:
+	case response := <-s.responseChannels[TypeReply]:
 		if response == nil {
 			// We only get nil here if the channel is closed
 			return nil, errors.New("connection closed")
 		}
 		return response, nil
-	case response := <-c.responseChannels[TypeAPIResponse]:
+	case response := <-s.responseChannels[TypeAPIResponse]:
 		if response == nil {
 			// We only get nil here if the channel is closed
 			return nil, errors.New("connection closed")
@@ -156,31 +228,47 @@ func (c *Conn) SendCommand(ctx context.Context, cmd command.Command) (*RawRespon
 // ExitAndClose - Attempt to gracefully send FreeSWITCH "exit" over the ESL connection before closing our connection and stopping. Protected by a sync.Once
 func (c *Conn) ExitAndClose() {
 	c.closeOnce.Do(func() {
-		// Attempt a graceful closing of the connection with FreeSWITCH
-		ctx, cancel := context.WithTimeout(c.runningContext, c.exitTimeout)
-		_, _ = c.SendCommand(ctx, command.Exit{})
-		cancel()
-		c.close()
+		if s := c.currentSession(); s != nil {
+			// Attempt a graceful closing of the connection with FreeSWITCH
+			ctx, cancel := context.WithTimeout(c.baseCtx, c.exitTimeout)
+			_, _ = s.sendCommand(ctx, command.Exit{})
+			cancel()
+		}
+		c.shutdown()
 	})
 }
 
 // Close - Close our connection to FreeSWITCH without sending "exit". Protected by a sync.Once
 func (c *Conn) Close() {
-	c.closeOnce.Do(c.close)
+	c.closeOnce.Do(c.shutdown)
 }
 
-func (c *Conn) close() {
-	// Allow users to do anything they need to do before we tear everything down
-	c.stopFunc()
-	c.responseChanMutex.Lock()
-	defer c.responseChanMutex.Unlock()
-	for key, responseChan := range c.responseChannels {
-		close(responseChan)
-		delete(c.responseChannels, key)
+// shutdown permanently tears down the Conn: it cancels the base context (which
+// stops the supervisor and every session), closes the current session, and
+// fires the disconnect callback exactly once.
+func (c *Conn) shutdown() {
+	c.baseCancel()
+	if s := c.currentSession(); s != nil {
+		s.close()
 	}
+	if c.onDisconnect != nil {
+		go c.onDisconnect()
+	}
+}
 
-	// Close the connection only after we have the response channel lock and we have deleted all response channels to ensure we don't receive on a closed channel
-	_ = c.conn.Close()
+// close tears down a single session. Safe to call multiple times.
+func (s *session) close() {
+	s.closeOnce.Do(func() {
+		s.stop()
+		s.responseChanMutex.Lock()
+		defer s.responseChanMutex.Unlock()
+		for key, responseChan := range s.responseChannels {
+			close(responseChan)
+			delete(s.responseChannels, key)
+		}
+		// Close the connection only after we have the response channel lock and we have deleted all response channels to ensure we don't receive on a closed channel
+		_ = s.conn.Close()
+	})
 }
 
 func (c *Conn) callEventListener(event *Event) {
@@ -225,38 +313,38 @@ func (c *Conn) callEventListener(event *Event) {
 	}
 }
 
-func (c *Conn) eventLoop() {
+func (c *Conn) eventLoop(s *session) {
 	for {
 		var event *Event
 		var err error
-		c.responseChanMutex.RLock()
+		s.responseChanMutex.RLock()
 		select {
-		case raw := <-c.responseChannels[TypeEventPlain]:
+		case raw := <-s.responseChannels[TypeEventPlain]:
 			if raw == nil {
 				// We only get nil here if the channel is closed
-				c.responseChanMutex.RUnlock()
+				s.responseChanMutex.RUnlock()
 				return
 			}
 			event, err = readPlainEvent(raw.Body)
-		case raw := <-c.responseChannels[TypeEventXML]:
+		case raw := <-s.responseChannels[TypeEventXML]:
 			if raw == nil {
 				// We only get nil here if the channel is closed
-				c.responseChanMutex.RUnlock()
+				s.responseChanMutex.RUnlock()
 				return
 			}
 			event, err = readXMLEvent(raw.Body)
-		case raw := <-c.responseChannels[TypeEventJSON]:
+		case raw := <-s.responseChannels[TypeEventJSON]:
 			if raw == nil {
 				// We only get nil here if the channel is closed
-				c.responseChanMutex.RUnlock()
+				s.responseChanMutex.RUnlock()
 				return
 			}
 			event, err = readJSONEvent(raw.Body)
-		case <-c.runningContext.Done():
-			c.responseChanMutex.RUnlock()
+		case <-s.ctx.Done():
+			s.responseChanMutex.RUnlock()
 			return
 		}
-		c.responseChanMutex.RUnlock()
+		s.responseChanMutex.RUnlock()
 
 		if err != nil {
 			c.logger.Warn("Error parsing event\n%s\n", err.Error())
@@ -267,41 +355,44 @@ func (c *Conn) eventLoop() {
 	}
 }
 
-func (c *Conn) receiveLoop() {
-	for c.runningContext.Err() == nil {
-		err := c.doMessage()
+func (c *Conn) receiveLoop(s *session) {
+	for s.ctx.Err() == nil {
+		err := c.doMessage(s)
 		if err != nil {
 			c.logger.Warn("Error receiving message: %s\n", err.Error())
 			break
 		}
 	}
+	// The read loop has ended: the underlying connection is gone. Tear the
+	// session down so watchers (supervisor / dummyLoop) observe it via ctx.Done.
+	s.close()
 }
 
-func (c *Conn) doMessage() error {
-	response, err := c.readResponse()
+func (c *Conn) doMessage(s *session) error {
+	response, err := s.readResponse()
 	if err != nil {
 		return err
 	}
 
-	c.responseChanMutex.RLock()
-	defer c.responseChanMutex.RUnlock()
-	responseChan, ok := c.responseChannels[response.GetHeader("Content-Type")]
-	if !ok && len(c.responseChannels) <= 0 {
+	s.responseChanMutex.RLock()
+	defer s.responseChanMutex.RUnlock()
+	responseChan, ok := s.responseChannels[response.GetHeader("Content-Type")]
+	if !ok && len(s.responseChannels) <= 0 {
 		// We must have shutdown!
 		return errors.New("no response channels")
 	}
 
 	// We have a handler
 	if ok {
-		// Only allow 5 seconds to allow the handler to receive hte message on the channel
-		ctx, cancel := context.WithTimeout(c.runningContext, 5*time.Second)
+		// Only allow 5 seconds to allow the handler to receive the message on the channel
+		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 		defer cancel()
 
 		select {
 		case responseChan <- response:
-		case <-c.runningContext.Done():
-			// Parent connection context has stopped we most likely shutdown in the middle of waiting for a handler to handle the message
-			return c.runningContext.Err()
+		case <-s.ctx.Done():
+			// Session context has stopped, we most likely shutdown in the middle of waiting for a handler to handle the message
+			return s.ctx.Err()
 		case <-ctx.Done():
 			// Do not return an error since this is not fatal but log since it could be a indication of problems
 			c.logger.Warn("No one to handle response\nIs the connection overloaded or stopping?\n%v\n\n", response)

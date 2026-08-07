@@ -14,9 +14,10 @@ package eslgo
 import (
 	"context"
 	"errors"
-	"github.com/luoyumin/eslgo/command"
 	"net"
 	"time"
+
+	"github.com/luoyumin/eslgo/command"
 )
 
 type OutboundHandler func(ctx context.Context, conn *Conn, connectResponse *RawResponse)
@@ -75,16 +76,16 @@ func (opts OutboundOptions) ListenAndServe(address string, handler OutboundHandl
 }
 
 func (c *Conn) outboundHandle(handler OutboundHandler, connectionDelay, connectTimeout time.Duration) {
-	ctx, cancel := context.WithTimeout(c.runningContext, connectTimeout)
+	ctx, cancel := context.WithTimeout(c.baseCtx, connectTimeout)
 	response, err := c.SendCommand(ctx, command.Connect{})
 	cancel()
 	if err != nil {
-		c.logger.Warn("Error connecting to %s error %s", c.conn.RemoteAddr().String(), err.Error())
+		c.logger.Warn("Error connecting to %s error %s", c.remoteAddr(), err.Error())
 		// Try closing cleanly first
 		c.Close() // Not ExitAndClose since this error connection is most likely from communication failure
 		return
 	}
-	handler(c.runningContext, c, response)
+	handler(c.baseCtx, c, response)
 	// XXX This is ugly, the issue with short lived async sockets on our end is if they complete too fast we can actually
 	// close the connection before FreeSWITCH is in a state to close the connection on their end. 25ms is an magic value
 	// found by testing to have no failures on my test system. I started at 1 second and reduced as far as I could go.
@@ -93,8 +94,15 @@ func (c *Conn) outboundHandle(handler OutboundHandler, connectionDelay, connectT
 	c.ExitAndClose()
 }
 
-// SetCloseDelay - This method sets the delay shutdown time
-// This method sets the delay shutdown time.
+// remoteAddr is a small helper for logging that tolerates a torn-down session.
+func (c *Conn) remoteAddr() net.Addr {
+	if s := c.currentSession(); s != nil {
+		return s.conn.RemoteAddr()
+	}
+	return nil
+}
+
+// SetCloseDelay - This method sets the delay shutdown time.
 // If it is less than 0, it is not closed,
 // and if it is equal to 0, it is closed immediately by default
 func (c *Conn) SetCloseDelay(s time.Duration) {
@@ -111,20 +119,23 @@ func (c *Conn) delayClose() {
 }
 
 func (c *Conn) dummyLoop() {
+	s := c.currentSession()
+	if s == nil {
+		return
+	}
 	// Capture the channels under the lock; close() deletes them from the map
-	// while holding the write lock, so reading the map here without it can race
-	// (fatal: concurrent map read and map write).
-	c.responseChanMutex.RLock()
-	disconnect := c.responseChannels[TypeDisconnect]
-	authRequest := c.responseChannels[TypeAuthRequest]
-	c.responseChanMutex.RUnlock()
+	// while holding the write lock, so reading the map here without it can race.
+	s.responseChanMutex.RLock()
+	disconnect := s.responseChannels[TypeDisconnect]
+	authRequest := s.responseChannels[TypeAuthRequest]
+	s.responseChanMutex.RUnlock()
 	select {
 	case <-disconnect:
-		c.logger.Info("Disconnect outbound connection %s\n", c.conn.RemoteAddr())
+		c.logger.Info("Disconnect outbound connection %s\n", c.remoteAddr())
 		c.delayClose()
 	case <-authRequest:
-		c.logger.Debug("Ignoring auth request on outbound connection %s\n", c.conn.RemoteAddr())
-	case <-c.runningContext.Done():
+		c.logger.Debug("Ignoring auth request on outbound connection %s\n", c.remoteAddr())
+	case <-c.baseCtx.Done():
 		return
 	}
 }
