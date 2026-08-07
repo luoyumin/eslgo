@@ -36,32 +36,12 @@ const (
 
 func readPlainEvent(body []byte) (*Event, error) {
 	reader := bufio.NewReader(bytes.NewReader(body))
-	headers := make(textproto.MIMEHeader)
 
-	// Parse the header block leniently. FreeSWITCH permits variable/header names
-	// containing characters (commas, parentheses, ...) that Go's strict MIME
-	// reader rejects, which would otherwise make it discard perfectly valid events
-	// (upstream issue percipia/eslgo#45). We split each line on its first ':';
-	// values stay url-encoded on the wire and are decoded by GetHeader.
-	for {
-		line, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return nil, err
-		}
-		trimmed := strings.TrimRight(line, "\r\n")
-		if trimmed != "" {
-			if idx := strings.IndexByte(trimmed, ':'); idx >= 0 {
-				key := textproto.TrimString(trimmed[:idx])
-				value := textproto.TrimString(trimmed[idx+1:])
-				headers.Add(key, value)
-			}
-		}
-		if err == io.EOF {
-			return &Event{Headers: headers}, nil
-		}
-		if trimmed == "" {
-			break // blank line terminates the header block; a body may follow
-		}
+	// Lenient header parse (shared with readResponse) so events carrying variable
+	// names net/textproto rejects are not discarded (percipia/eslgo#45).
+	headers, err := readESLHeader(textproto.NewReader(reader))
+	if err != nil {
+		return nil, err
 	}
 
 	event := &Event{
